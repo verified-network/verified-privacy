@@ -1,3 +1,4 @@
+import { expect } from 'chai';
 import { Contract } from '@ethersproject/contracts';
 import { JsonRpcProvider } from '@ethersproject/providers';
 import { SignerWithAddress } from '@nomiclabs/hardhat-ethers/signers';
@@ -36,6 +37,27 @@ export namespace TestCLI {
     // Relays are deployed with it so it is their attester: node-managed accounts can't sign attestations
     // through ethers, because openethereum's personal_sign needs a password.
     export const attesterPrivateKey = '0x2f6b8e2dc397013c43281c30e01bd6b67625031b2607b48fd72cc8c9aba08a3a';
+}
+
+/**
+ * asserts that a contract call reverts, either when it is estimated/sent or when it is mined
+ * @param reason if given, the revert reason must be this string (matched in the node's error, as text or abi encoded hex).
+ * The node only returns the reason for eth_call, so pass a callStatic call when checking the reason.
+ */
+export async function expectRevert(promise: Promise<unknown>, reason?: string) {
+    let error: any;
+    try {
+        const tx: any = await promise;
+        if (tx && tx.wait) await tx.wait();
+    } catch (e) {
+        error = e;
+    }
+    expect(error, 'expected the transaction to revert').to.not.be.undefined;
+    if (reason) {
+        const details = JSON.stringify(error) + String(error?.message);
+        const hexReason = ethers.utils.hexlify(ethers.utils.toUtf8Bytes(reason)).slice(2);
+        expect(details.includes(reason) || details.toLowerCase().includes(hexReason), `expected revert reason "${reason}"`).to.be.true;
+    }
 }
 
 /**

@@ -4,7 +4,7 @@ import { SignerWithAddress } from '@nomiclabs/hardhat-ethers/signers';
 import { BigNumber, ethers } from 'ethers';
 import * as rlp from 'rlp';
 import { logger } from '../src/utils/logger';
-import { TestCLI, getTestAttester } from './test-utils';
+import { TestCLI, getTestAttester, expectRevert } from './test-utils';
 import {
     RelayContract__factory, RelayContract, MappingContract__factory,
 } from '../src-gen/types';
@@ -14,17 +14,6 @@ import { encodeBlockHeader, relaySrcBlock } from '../src/chain-proxy';
 import { BlockHeader } from '../src/proofHandler/Types';
 
 const ATTESTATION_TYPEHASH = ethers.utils.keccak256(ethers.utils.toUtf8Bytes('SrcBlockAttestation(address relay,uint256 targetChainId,uint256 srcChainId,uint256 blockNumber,bytes32 blockHash)'));
-
-async function expectRevert(promise: Promise<unknown>) {
-    let reverted = false;
-    try {
-        const tx: any = await promise;
-        if (tx && tx.wait) await tx.wait();
-    } catch (e) {
-        reverted = true;
-    }
-    expect(reverted, 'expected the transaction to revert').to.be.true;
-}
 
 describe('Relay block header verification', async () => {
     let srcProvider: JsonRpcProvider;
@@ -92,7 +81,7 @@ describe('Relay block header verification', async () => {
         const outsider = ethers.Wallet.createRandom();
         const sigs = await attest(relayContract, BigNumber.from(header.number), header.hash as string, [outsider]);
 
-        await expectRevert(relayContract.submitBlockHeader(encodeBlockHeader(header), ethers.utils.hexConcat(sigs)));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(encodeBlockHeader(header), ethers.utils.hexConcat(sigs)), 'Not enough attester signatures');
         expect(await relayContract.getStateRoot(header.number)).to.equal(ethers.constants.HashZero);
     });
 
@@ -105,7 +94,7 @@ describe('Relay block header verification', async () => {
         fields[3] = Buffer.from(ethers.utils.arrayify(ethers.utils.keccak256(ethers.utils.toUtf8Bytes('fake state'))));
         const fakeHeader = rlp.encode(fields);
 
-        await expectRevert(relayContract.submitBlockHeader(fakeHeader, ethers.utils.hexConcat(sigs)));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(fakeHeader, ethers.utils.hexConcat(sigs)), 'Not enough attester signatures');
         expect(await relayContract.getStateRoot(header.number)).to.equal(ethers.constants.HashZero);
     });
 
@@ -115,7 +104,7 @@ describe('Relay block header verification', async () => {
         await otherRelay.deployed();
         const sigs = await attest(otherRelay, BigNumber.from(header.number), header.hash as string, [attester]);
 
-        await expectRevert(relayContract.submitBlockHeader(encodeBlockHeader(header), ethers.utils.hexConcat(sigs)));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(encodeBlockHeader(header), ethers.utils.hexConcat(sigs)), 'Not enough attester signatures');
     });
 
     it('requires `threshold` distinct attesters', async () => {
@@ -129,14 +118,14 @@ describe('Relay block header verification', async () => {
 
         // one signature is not enough
         const one = await attest(relayContract, blockNumber, header.hash as string, [attester]);
-        await expectRevert(relayContract.submitBlockHeader(encoded, ethers.utils.hexConcat(one)));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(encoded, ethers.utils.hexConcat(one)), 'Not enough attester signatures');
 
         // the same attester twice doesn't count twice
-        await expectRevert(relayContract.submitBlockHeader(encoded, ethers.utils.hexConcat([...one, ...one])));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(encoded, ethers.utils.hexConcat([...one, ...one])), 'Signatures must be ordered by ascending signer address');
 
         // two distinct attesters, wrongly ordered, are rejected
         const two = await attest(relayContract, blockNumber, header.hash as string, [attester, second]);
-        await expectRevert(relayContract.submitBlockHeader(encoded, ethers.utils.hexConcat([two[1], two[0]])));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(encoded, ethers.utils.hexConcat([two[1], two[0]])), 'Signatures must be ordered by ascending signer address');
 
         // two distinct attesters in ascending order are accepted
         await (await relayContract.submitBlockHeader(encoded, ethers.utils.hexConcat(two))).wait();
@@ -154,7 +143,7 @@ describe('Relay block header verification', async () => {
         const grandParent: BlockHeader = await srcProvider.send('eth_getBlockByNumber', [ethers.utils.hexValue(childNumber - 2), false]);
 
         // the grandparent is not the direct parent of the verified block
-        await expectRevert(relayContract.submitAncestorHeader(encodeBlockHeader(grandParent), childNumber));
+        await expectRevert(relayContract.callStatic.submitAncestorHeader(encodeBlockHeader(grandParent), childNumber), 'Header is not the parent of the verified block');
 
         // walk back: child -> parent -> grandparent
         await (await relayContract.submitAncestorHeader(encodeBlockHeader(parent), childNumber)).wait();
@@ -173,7 +162,7 @@ describe('Relay block header verification', async () => {
         const fakeHeader = rlp.encode(fields);
         const sigs = await attest(relayContract, BigNumber.from(header.number), ethers.utils.keccak256(fakeHeader), [attester]);
 
-        await expectRevert(relayContract.submitBlockHeader(fakeHeader, ethers.utils.hexConcat(sigs)));
+        await expectRevert(relayContract.callStatic.submitBlockHeader(fakeHeader, ethers.utils.hexConcat(sigs)), 'A different header is already verified for this block number');
         expect(await relayContract.getStateRoot(header.number)).to.equal(header.stateRoot);
     });
 

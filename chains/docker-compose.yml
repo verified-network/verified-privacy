@@ -23,7 +23,8 @@ services:
         command: >
             --config
             /home/openethereum/.local/share/openethereum/config.toml  --base-path
-            /home/openethereum/.local/share/openethereum/chain2-data  --keys-path
+            /home/openethereum/.local/share/openethereum/chain2-data  --chain
+            /home/openethereum/.local/share/openethereum/disco-spec-2.json  --keys-path
             /home/openethereum/.local/share/openethereum/keys --tracing on
         ports:
             - 9502:8545

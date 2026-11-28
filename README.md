@@ -60,6 +60,32 @@ The relay contract on the target chain holds the source chain state roots that e
 
 The CLI signs attestations with the target account (`--target-account-encrypted-json`). A relay it deploys therefore has that account as its only attester.
 
+## Notes, commitments and nullifiers
+
+A forked proxy is a read-only mirror of its source contract. To change state on more than one chain without the same change being applied twice, state is held as **notes** in a [NoteLedger](./contracts/NoteLedger.sol) on each chain. The off-chain helpers are in [src/notes/note-ledger.ts](./src/notes/note-ledger.ts).
+
+- **A note is any piece of contract state, not a balance.** It has an owner (who may act on it), a note type, the hash of an arbitrary payload kept off-chain, and a random salt. The ledger stores only the note's commitment: `keccak256(NOTE_TYPEHASH, origin, owner, noteType, dataHash, salt)`, where `origin` identifies the ledger (chain ID + address) that created it.
+- **A transaction consumes one or more notes and creates new ones** (`execute`). Each consumed note publishes a nullifier, and the transaction ID is derived from the nullifiers, so neither a note nor a transaction can be used twice. Notes that consume nothing can only be created by issuers (`issue`), with an issuance ID so the same issuance can't be applied twice.
+- **Every note has exactly one home ledger at a time,** and only the home can consume it. To move a note, its owner calls `reassign` on the home ledger. The record names the target ledger and a hop counter that increases with each move. So when a source is forked several times, only one fork can receive a given note, and only once.
+  - **Same chain:** the target ledger receives the note in the same transaction. It checks that the caller is a ledger it trusts and reads the reassignment record back from it. If the target refuses, the whole move is rolled back. Any number of forks can share a chain.
+  - **Another chain:** the target ledger calls `importNote` with a storage proof of the reassignment, checked against a source state root the [relay](#relay-trust-model) has verified.
+- **Ledgers only exchange notes with ledgers their owner registered** with `setTrustedLedger`, and they need a relay for each remote chain (`setRelay`).
+
+### The source ledger as a registry
+
+The forks report back to the source ledger, so the source chain knows what happened everywhere:
+
+- **`reportTransaction`** records a transaction a trusted fork executed. A transaction ID is a hash of its nullifiers and outputs, so one storage proof of `transactions[txId]` in the fork's storage proves all of them. The registry then marks those nullifiers as spent, records the transaction, and notes that the outputs live on that fork.
+- **`reportReassignment`** records that a fork moved a note on, so `noteLocation` follows the note from fork to fork.
+- **`isNullifierSpent`, `isTransactionKnown` and `noteLocation`** answer "has this note or transaction been used anywhere, and where does this note live?" for every ledger that has reported.
+- The registry refuses to spend a note locally if a fork reported it as spent. If two ledgers report the same nullifier, which honest ledgers can't do, it records the conflict and emits `DoubleSpendDetected` rather than reverting, so the evidence is kept.
+
+For a fork on the registry's own chain, the registry reads the fork's state directly, so no block needs to be relayed and no proof built. Anyone can submit a report, since the storage proof (or the direct read) is what makes it valid. That also means the registry is only as complete as the reports someone submits. [`syncLedger`](./src/notes/note-ledger.ts) relays the fork's latest block and reports everything the registry doesn't know yet. It's safe to run repeatedly, so it can run as a periodic job for each fork.
+
+Two things this doesn't do yet: note contents are visible to the ledger when a note is created, consumed or moved, and a nullifier can be linked to its commitment. Hiding them, with zero-knowledge proofs and viewing keys, is a later step. Only `noteCommitment` and `nullifierOf` need to change for it.
+
+The local test chains use different chain IDs (`0x11` and `0x12`, see [chains/disco-spec-2.json](./chains/disco-spec-2.json)), because ledgers and relays identify chains by their chain ID.
+
 ## Usage 
 
 The option lists below are abbreviated. Run `smart-sync help <command>` for the full, current list. In the examples below, add `-c <config>` and the target-account options described in [Configuration](#configuration).
