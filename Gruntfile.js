@@ -1,5 +1,6 @@
 const child_process = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const YAML = require('yaml');
 const CHAIN_DOCKER_NAME = 'crossChainContracts_test_chain';
 const CONFIG_CHAIN_DIR = 'chain1-data';
@@ -43,14 +44,46 @@ module.exports = (grunt) => {
 
     grunt.registerTask('default', ['eslint']);
 
-    grunt.registerTask('start-chains', 'Startup chain', () => {
-        grunt.verbose.write('Starting test chains...');
-        child_process.execSync('docker-compose up -d', { cwd: CHAIN_DIR });
+    // polls the json-rpc endpoint until it answers, so tests don't start before the node is up
+    const waitForRpc = (url, timeoutMs) => new Promise((resolve, reject) => {
+        const deadline = Date.now() + timeoutMs;
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] });
+        const attempt = () => {
+            const req = http.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' } }, (res) => {
+                res.resume();
+                if (res.statusCode === 200) return resolve();
+                retry();
+            });
+            req.on('error', retry);
+            req.end(body);
+        };
+        const retry = () => {
+            if (Date.now() > deadline) return reject(new Error(`Chain at ${url} did not become ready within ${timeoutMs / 1000}s`));
+            setTimeout(attempt, 1000);
+        };
+        attempt();
     });
 
-    grunt.registerTask('start-chains-evaluation', 'Startup chain', () => {
+    grunt.registerTask('start-chains', 'Startup chain', function () {
+        const done = this.async();
+        grunt.verbose.write('Starting test chains...');
+        child_process.execSync('docker-compose up -d', { cwd: CHAIN_DIR });
+        const config = JSON.parse(fs.readFileSync(grunt.option('test-config-path') || './test/config/test-cli-config.json'));
+        grunt.log.writeln('Waiting for test chains to accept RPC requests...');
+        Promise.all([waitForRpc(config.srcChainRpcUrl, 120000), waitForRpc(config.targetChainRpcUrl, 120000)])
+            .then(() => { grunt.log.ok('Test chains are ready.'); done(); })
+            .catch((e) => done(e));
+    });
+
+    grunt.registerTask('start-chains-evaluation', 'Startup chain', function () {
+        const done = this.async();
         grunt.verbose.write('Starting test chains...');
         child_process.execSync('docker-compose -f evaluation-docker-compose.yml up -d', { cwd: CHAIN_DIR });
+        const config = JSON.parse(fs.readFileSync('./evaluation/config/test-cli-config.json'));
+        grunt.log.writeln('Waiting for evaluation chains to accept RPC requests...');
+        Promise.all([waitForRpc(config.srcChainRpcUrl, 120000), waitForRpc(config.targetChainRpcUrl, 120000)])
+            .then(() => { grunt.log.ok('Evaluation chains are ready.'); done(); })
+            .catch((e) => done(e));
     });
 
     grunt.registerTask('stop-chains', 'Stopping chain', () => {
@@ -71,8 +104,8 @@ module.exports = (grunt) => {
             grunt.verbose.ok();
         }
         grunt.verbose.write('Removing chain data from test chains...');
-        child_process.execSync(`rm -rf ${CHAIN_DIR}/${CONFIG_CHAIN_DIR}`);
-        child_process.execSync(`rm -rf ${CHAIN_DIR}/${CONFIG_CHAIN_DIR_2}`);
+        fs.rmSync(`${CHAIN_DIR}/${CONFIG_CHAIN_DIR}`, { recursive: true, force: true });
+        fs.rmSync(`${CHAIN_DIR}/${CONFIG_CHAIN_DIR_2}`, { recursive: true, force: true });
         grunt.verbose.ok();
     });
 
@@ -182,10 +215,10 @@ module.exports = (grunt) => {
     });
 
     grunt.registerTask('evaluate', 'Run evaluation', () => {
-        child_process.execSync(`NODE_OPTIONS=--max_old_space_size=4096 npx hardhat test ./evaluation/*.ts`, { stdio: 'inherit' });
+        child_process.execSync(`npx hardhat test ${grunt.file.expand('./evaluation/*.ts').join(' ')}`, { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: '--max_old_space_size=4096' } });
     });
 
     grunt.registerTask('test', 'Run tests', () => {
-        child_process.execSync(`NODE_OPTIONS=--max_old_space_size=4096 npx hardhat test ./test/*.ts`, { stdio: 'inherit' });
+        child_process.execSync(`npx hardhat test ${grunt.file.expand('./test/*.ts').join(' ')}`, { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: '--max_old_space_size=4096' } });
     });
 };

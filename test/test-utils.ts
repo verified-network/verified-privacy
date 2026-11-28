@@ -21,8 +21,11 @@ import { CSVManager } from '../evaluation/eval-utils';
 const KEY_VALUE_PAIR_PER_BATCH = 100;
 
 export namespace TestCLI {
-    export const tsNodeExec = './node_modules/ts-node/dist/bin-transpile.js';
+    // invoke through the current node binary so the shebang isn't needed (works on Windows too)
+    export const tsNodeExec = `"${process.execPath}" ./node_modules/ts-node/dist/bin-transpile.js`;
     export const cliExec = './src/cli/smart-sync.ts';
+    // platform default shell (cmd.exe on Windows, /bin/sh elsewhere)
+    export const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
     export const defaultEvaluationConfigFile = './evaluation/config/test-cli-config.json';
     export const defaultTestConfigFile = './test/config/test-cli-config.json';
     export const targetAccountEncryptedJsonPath = './test/config/encryptedAccount.json';

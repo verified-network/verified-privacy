@@ -21,3 +21,5 @@ node_modules
 .vscode/
 
 görliTestAccount.json
+# evaluation output
+evaluation/csv-files/
