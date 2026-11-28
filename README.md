@@ -2,19 +2,67 @@
 
 ## Installation CLI
 
-To globally install the latest package of smart-sync cli, run:
+> **Note:** `npm i smart-sync -g` installs the *upstream* smart-sync package from npm, not this repository. To use this fork, build and install it from source.
 
+Prerequisites: Node.js and [Docker](https://www.docker.com/) (needed for the local test chains).
+
+```bash
+$ npm install
+$ npx grunt compile-project   # compiles contracts, lints, and builds ./dist
 ```
-$ npm i smart-sync -g
-```
 
-To compile the project yourself and install it, see section [Getting started (Dev)](#getting-started-dev)
-
-Under `{INSTALL_DIR}/config` you can find the default configuration for the cli. Adjust the fields according to your needs or pass them as options in the command line.
+You can now run the CLI from the repo with `node bin/smart-sync <command>`. To put `smart-sync` on your PATH, also run `npm i -g .` (or `npx grunt install`, which does all of the above).
 
 To execute tests, please refer to the [test](#tests) section.
 
+## Quick start (local chains)
+
+1. Start two local OpenEthereum chains in Docker (source chain on port `9500`, target chain on port `9502`):
+
+    ```bash
+    $ npx grunt start-chains
+    ```
+
+2. Deploy the contract you want to fork on the source chain (`--network disco` in [hardhat.config.ts](./hardhat.config.ts)).
+
+3. Fork it to the target chain:
+
+    ```bash
+    $ node bin/smart-sync fork <src_contract_address> \
+        -c ./test/config/test-cli-config.json \
+        --target-account-encrypted-json ./test/config/encryptedAccount.json \
+        --target-account-password dev
+    ```
+
+    The output shows the relay and proxy contract addresses. Use the proxy address with `synchronize`, `migration-status`, `get-curr-blocknr` and `state-diff`.
+
+4. Stop the chains and delete their data:
+
+    ```bash
+    $ npx grunt stop-chains
+    ```
+
+## Configuration
+
+Every option can be given on the command line or in a JSON config file passed with `-c`. Command-line options override the file. If you don't pass `-c`, the CLI uses [config/cli-config.json](./config/cli-config.json). That file points at `localhost:8545` / `localhost:8547`, which are **not** the ports the Docker test chains use. For the local chains, use [test/config/test-cli-config.json](./test/config/test-cli-config.json) (`9500` / `9502`) or edit the default file.
+
+Commands that send transactions to the target chain (`fork`, `synchronize`, `continuous-synch`) need a signing account. Pass one with `--target-account-encrypted-json <file> --target-account-password <password>`, or set `targetAccountEncryptedJson` and `targetAccountPassword` in the config file. Without one, they exit with `No target account given for signing txs.` The dev account in `test/config/encryptedAccount.json` (password `dev`) is funded on the local chains.
+
+## Relay trust model
+
+The relay contract on the target chain holds the source chain state roots that every storage proof is checked against. It only accepts a source block header if enough **attesters** signed that block's hash:
+
+- The relay hashes the submitted header itself and reads the state root and block number out of it, so a submitter can't pass in a state root of their choosing.
+- Each attester signs `attestationHash(blockNumber, blockHash)`, which also covers the relay's address, the target chain ID and the source chain ID. A signature can't be reused for another relay or chain.
+- The deployer of a relay becomes its owner and its first attester, with a threshold of 1. The owner can `addAttester`, `removeAttester` and `setThreshold`. Before relying on a relay, add independent attesters and raise the threshold, so that no single party can relay a fake block. Each attester should check the block hash against its own source chain node before signing.
+- Once a block is verified, its ancestors can be added with `submitAncestorHeader` without new signatures. A parent header is authentic if it hashes to the `parentHash` in its verified child.
+- A verified block number can never be overwritten.
+
+The CLI signs attestations with the target account (`--target-account-encrypted-json`). A relay it deploys therefore has that account as its only attester.
+
 ## Usage 
+
+The option lists below are abbreviated. Run `smart-sync help <command>` for the full, current list. In the examples below, add `-c <config>` and the target-account options described in [Configuration](#configuration).
 
 ### Smart Contract Fork
 
@@ -27,7 +75,7 @@ Migrates a given contract address to a target chain and deploys a proxy contract
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug",
                                     "trace", "silly", default: "debug")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -51,7 +99,7 @@ Synchronizes the storage of a proxy contract with its source contracts storage u
 
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug", "trace", "silly", default: "debug")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -81,7 +129,7 @@ Arguments:
 
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug", "trace", "silly", default: "info")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -107,7 +155,7 @@ Checks if the storage root of the proxy contract equals the current storage root
 
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug", "trace", "silly", default: "debug")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -127,7 +175,7 @@ Get the synched block number of src chain for the provided proxy contract.
 
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug", "trace", "silly", default: "debug")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -148,7 +196,7 @@ Shows the state diff between source contract and proxy contract on target chain.
 
 Options:
   -l, --log-level <level>           verbose level of logging (choices: "fatal", "error", "warn", "info", "debug", "trace", "silly", default: "debug")
-  -s, --src-chain-rpc-host <url>    url of src chain rpc
+  -s, --src-chain-rpc-url <url>     url of src chain rpc
   -t, --target-chain-rpc-url <url>  url of target chain rpc
   -c, --config-file <path>          path to the config file (default: "./config/cli-config.json")
   --connection-timeout <timeout>    connection timeout in ms
@@ -171,7 +219,7 @@ This project uses [hardhat](https://hardhat.org/getting-started/) and [ethers](h
 ### Install dev packages
 
 ```bash
-$ npm i --development
+$ npm install
 ```
 
 ### Compile project
@@ -212,9 +260,16 @@ To compile and install the CLI run:
 $ npx grunt install
 ```
 ## Chain
-Start the chains individually with the command:
+The tests and the quick start use two private OpenEthereum chains that run in Docker (see [chains/](./chains/)). Docker must be running.
 
-``` bash
+```bash
+$ npx grunt start-chains   # source chain: localhost:9500, target chain: localhost:9502
+$ npx grunt stop-chains    # stops the containers and deletes the chain data
+```
+
+In [hardhat.config.ts](./hardhat.config.ts) these chains are the `disco` (source, the default network) and `disco2` (target) networks. To check that they're up and the dev account is available:
+
+```bash
 $ npx hardhat accounts --network disco
 $ npx hardhat accounts --network disco2
 ```
@@ -228,26 +283,23 @@ $ npx grunt eslint
 ```
 
 ## Tests
-To run all the tests using explicitly started chains using npx hardhat accounts command above (requires a running ethereum node, see [hardhat.config.ts](./hardhat.config.ts) and [hardhat.org/config](https://hardhat.org/config/)), run : 
+With Docker running, run the whole suite with:
 
 ```bash
-$ npm run test
+$ npm test
 ```
 
-However, if running the tests with chains explicitly started run into errors, then just run 
+This compiles the contracts, lints, starts fresh chains, runs all tests in `test/`, and stops the chains again. You don't need to start the chains yourself. A full run takes a few minutes.
+
+To run tests against chains you started yourself with `npx grunt start-chains`:
 
 ```bash
-$ npx hardhat test
-```
-
-To execute a single test, run
-
-```bash
-$ npx hardhat test test/cli-test.ts
+$ npx hardhat test                      # all tests
+$ npx hardhat test test/cli-test.ts     # a single test file
 ```
 
 ### Adjusting ports of the test chains
-If you want to adjust the ports of the test chains, you just have to change them in the test-config file located at `test/config/test-cli-config.json`. Our scripts will then adjust the ports for the docker containers automatically when you run the command from above. 
+If you want to adjust the ports of the test chains, you just have to change them in the test-config file located at `test/config/test-cli-config.json`. Our scripts will then adjust the ports for the docker containers automatically when you run the command from above. You also have to update the `disco` / `disco2` URLs in [hardhat.config.ts](./hardhat.config.ts) by hand, because the tests deploy their contracts through those networks.
 
 Alternatively, you can adjust them over the optional parameter `test-chain-port` inside our Grunt task. With `test-config-path` you can even change the test config file path if you changed the location:
 
@@ -278,5 +330,5 @@ $ npm run evaluate
 Or a specific evaluation (chain needs to be started manually):
 
 ```bash
-$ npx hardhat test evaluation/update-multiple-values-with-map-sizes-1-1000.ts
+$ npx hardhat test evaluation/update-multiple-values-random-with-map-sizes-1-1000.ts
 ```

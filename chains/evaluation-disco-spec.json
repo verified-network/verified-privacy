@@ -22,6 +22,7 @@
         "eip145Transition": "0x0",
         "eip1014Transition": "0x0",
         "eip1052Transition": "0x0",
+        "eip1344Transition": "0x0",
         "wasmActivationTransition": "0x0",
 		"accountStartNonce": "0x0",
 		"chainID": "0x11",

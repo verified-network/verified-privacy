@@ -53,8 +53,10 @@ export class CSVManager<T> {
 
     async writeTofile() {
         // turn "Sun May 30 2021 18:19:20 +0200 (Central European Summer Time)"
-        // into "Sun_May_30_2021_18:19:20"
-        const timeString = new Date().toString().replace(/ GMT[\w\W]+/g, '').replace(/\s/g, '_');
+        // into "Sun_May_30_2021_18-19-20" (no ':' so the name is valid on Windows too)
+        const timeString = new Date().toString().replace(/ GMT[\w\W]+/g, '').replace(/\s/g, '_')
+            .replace(/:/g, '-');
+        fs.mkdirSync(this.dir, { recursive: true });
 
         return new Promise((resolve) => {
             const writeStream = fs.createWriteStream(`${this.dir}/${timeString}_${this.fileName}`);

@@ -4,7 +4,7 @@ import { SignerWithAddress } from '@nomiclabs/hardhat-ethers/signers';
 import { BigNumber, ethers } from 'ethers';
 import DiffHandler from '../src/diffHandler/DiffHandler';
 import { logger } from '../src/utils/logger';
-import { TestChainProxy, TestCLI } from './test-utils';
+import { TestChainProxy, TestCLI, getTestAttester } from './test-utils';
 import {
     RelayContract__factory,
     MappingContract,
@@ -47,8 +47,8 @@ describe('Test scaling of contract', async () => {
         srcContract = await factory.deploy();
         logicContract = await factory.deploy();
         // deploy the relay contract
-        const Relayer = new RelayContract__factory(targetDeployer);
-        relayContract = await Relayer.deploy();
+        const Relayer = new RelayContract__factory(getTestAttester(targetProvider));
+        relayContract = await Relayer.deploy((await srcProvider.getNetwork()).chainId);
         if (!chainConfigs) {
             logger.error(`No config available under ${TestCLI.defaultTestConfigFile}`);
             process.exit(-1);

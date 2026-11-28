@@ -11,8 +11,8 @@ import { PROXY_INTERFACE } from '../src/config';
 import { logger } from '../src/utils/logger';
 import GetProof from '../src/proofHandler/GetProof';
 import ProxyContractBuilder from '../src/utils/proxy-contract-builder';
-import { encodeBlockHeader } from '../src/chain-proxy';
-import { TestCLI } from './test-utils';
+import { encodeBlockHeader, relaySrcBlock } from '../src/chain-proxy';
+import { TestCLI, getTestAttester } from './test-utils';
 import { TxContractInteractionOptions } from '../src/cli/smart-sync';
 import FileHandler from '../src/utils/fileHandler';
 
@@ -46,8 +46,8 @@ describe('Deploy proxy and logic contract', async () => {
         srcContract = await factory.deploy();
         logicContract = await factory.deploy();
         // deploy the relay contract
-        const Relayer = new RelayContract__factory(deployer);
-        relayContract = await Relayer.deploy();
+        const Relayer = new RelayContract__factory(getTestAttester(provider));
+        relayContract = await Relayer.deploy((await provider.getNetwork()).chainId);
         await srcContract.setValueA(42);
         await srcContract.setValueB(100);
         expect((await srcContract.getValueA()).eq(ethers.BigNumber.from(42))).to.be.true;
@@ -61,7 +61,7 @@ describe('Deploy proxy and logic contract', async () => {
         // create a proof of the source contract's storage
         proof = new GetProof(await provider.send('eth_getProof', [srcContract.address, keys]));
 
-        await relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(relayContract, provider, latestBlock.number, [getTestAttester(provider)]);
     });
 
     it('Should compile and deploy the proxy', async () => {
@@ -106,7 +106,7 @@ describe('Deploy proxy and logic contract', async () => {
         // create a proof of the source contract's storage
         proof = new GetProof(await provider.send('eth_getProof', [srcContract.address, keys]));
 
-        await relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(relayContract, provider, latestBlock.number, [getTestAttester(provider)]);
 
         const compiledProxy = await ProxyContractBuilder.compiledAbiAndBytecode(relayContract.address, logicContract.address, srcContract.address);
         expect(compiledProxy.error).to.be.false;
@@ -170,7 +170,7 @@ describe('Deploy proxy and logic contract', async () => {
         proof = new GetProof(await provider.send('eth_getProof', [srcContract.address, changedKeys]));
 
         const rlpProof = await proof.optimizedProof(latestBlock.stateRoot);
-        await relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(relayContract, provider, latestBlock.number, [getTestAttester(provider)]);
 
         // update the proxy storage
         const txResponse = await proxyContract.updateStorage(rlpProof, latestBlock.number);
@@ -198,7 +198,7 @@ describe('Deploy proxy and logic contract', async () => {
         // create a proof of the source contract's storage for all the changed keys
         proof = new GetProof(await provider.send('eth_getProof', [srcContract.address, changedKeys]));
         const rlpProof = await proof.optimizedProof(latestBlock.stateRoot);
-        await relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(relayContract, provider, latestBlock.number, [getTestAttester(provider)]);
 
         // update the proxy storage
         await proxyContract.updateStorage(rlpProof, latestBlock.number);
