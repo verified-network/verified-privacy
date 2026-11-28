@@ -51,7 +51,7 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
 
     async function issue(ledger: NoteLedger, notes: Note[]): Promise<NoteOpening[]> {
         issuanceCounter += 1;
-        await (await ledger.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32))).wait();
+        await (await ledger.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32), '0x')).wait();
         const origin = await ledger.domainId();
         return notes.map((n) => withOrigin(n, origin));
     }
@@ -97,29 +97,29 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
     it('issues notes, and the same issuance can not be applied twice', async () => {
         const note = createNote(srcWallet.address, orderType, payload(['order-1', 100]));
         const issuance = ethers.utils.hexZeroPad('0xabcdef', 32);
-        await (await ledgerA.issue(encodeOutputs([note]), issuance)).wait();
+        await (await ledgerA.issue(encodeOutputs([note]), issuance, '0x')).wait();
 
         const commitment = noteCommitment(withOrigin(note, domainA));
         expect(await ledgerA.noteStatus(commitment)).to.equal(ACTIVE);
         expect(await ledgerA.transactions(issuanceId(domainA, issuance, [note]))).to.be.true;
 
-        await expectRevert(ledgerA.callStatic.issue(encodeOutputs([note]), issuance), 'Transaction was already executed');
+        await expectRevert(ledgerA.callStatic.issue(encodeOutputs([note]), issuance, '0x'), 'Transaction was already executed');
         // a different issuance id can't recreate an existing note either
-        await expectRevert(ledgerA.callStatic.issue(encodeOutputs([note]), ethers.utils.hexZeroPad('0x01abcdef', 32)), 'Output note already exists');
+        await expectRevert(ledgerA.callStatic.issue(encodeOutputs([note]), ethers.utils.hexZeroPad('0x01abcdef', 32), '0x'), 'Output note already exists');
     });
 
     it('only lets issuers create notes from nothing', async () => {
         const stranger = ethers.Wallet.createRandom().connect(srcProvider);
         await (await srcWallet.sendTransaction({ to: stranger.address, value: ethers.utils.parseEther('1') })).wait();
         const note = createNote(stranger.address, orderType, payload(['forged', 1]));
-        await expectRevert(ledgerA.connect(stranger).issue(encodeOutputs([note]), ethers.constants.HashZero, { gasLimit: 300000 }));
+        await expectRevert(ledgerA.connect(stranger).issue(encodeOutputs([note]), ethers.constants.HashZero, '0x', { gasLimit: 300000 }));
     });
 
     it('executes a state transition exactly once', async () => {
         const [order] = await issue(ledgerA, [createNote(srcWallet.address, orderType, payload(['order-2', 5]))]);
         const filled = createNote(srcWallet.address, noteTypeOf('Fill'), payload(['order-2 filled', 5]));
 
-        const receipt = await (await ledgerA.execute(encodeInputs([order]), encodeOutputs([filled]))).wait();
+        const receipt = await (await ledgerA.execute(encodeInputs([order]), encodeOutputs([filled]), '0x')).wait();
         const txId = transactionId(domainA, [order], [filled]);
         const executed = receipt.events?.find((e) => e.event === 'TransactionExecuted');
         expect(executed?.args?.txId).to.equal(txId);
@@ -130,19 +130,19 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
         expect(await ledgerA.noteStatus(noteCommitment(withOrigin(filled, domainA)))).to.equal(ACTIVE);
 
         // replaying the same transaction is rejected, its input is spent
-        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), encodeOutputs([filled])), 'Input note is not active on this ledger');
+        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), encodeOutputs([filled]), '0x'), 'Input note is not active on this ledger');
         // so is any other transaction on the same input
-        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), encodeOutputs([])), 'Input note is not active on this ledger');
+        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), encodeOutputs([]), '0x'), 'Input note is not active on this ledger');
     });
 
     it('rejects transactions without inputs, with a note of another owner, or with an unknown note', async () => {
-        await expectRevert(ledgerA.callStatic.execute('0x', encodeOutputs([createNote(srcWallet.address, orderType, payload(['x', 1]))])), 'Invalid inputs');
+        await expectRevert(ledgerA.callStatic.execute('0x', encodeOutputs([createNote(srcWallet.address, orderType, payload(['x', 1]))]), '0x'), 'Invalid inputs');
 
         const [foreign] = await issue(ledgerA, [createNote(ethers.Wallet.createRandom().address, orderType, payload(['foreign', 1]))]);
-        await expectRevert(ledgerA.callStatic.execute(encodeInputs([foreign]), '0x'), 'Caller does not own an input note');
+        await expectRevert(ledgerA.callStatic.execute(encodeInputs([foreign]), '0x', '0x'), 'Caller does not own an input note');
 
         const unknown = withOrigin(createNote(srcWallet.address, orderType, payload(['unknown', 1])), domainA);
-        await expectRevert(ledgerA.callStatic.execute(encodeInputs([unknown]), '0x'), 'Input note is not active on this ledger');
+        await expectRevert(ledgerA.callStatic.execute(encodeInputs([unknown]), '0x', '0x'), 'Input note is not active on this ledger');
     });
 
     it('keeps reassignments at the storage slot other ledgers prove', async () => {
@@ -162,7 +162,7 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
         await (await ledgerA.reassign(encodeInputs([order]), targetChainId, forkB.address)).wait();
         expect(await ledgerA.noteStatus(commitment)).to.equal(REASSIGNED_OUT);
         // the note is in flight: the source can't use it any more
-        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), '0x'), 'Input note is not active on this ledger');
+        await expectRevert(ledgerA.callStatic.execute(encodeInputs([order]), '0x', '0x'), 'Input note is not active on this ledger');
 
         // forkC can't use the proof, it names forkB
         const block = await relayLatestSrcBlock();
@@ -175,10 +175,10 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
 
         // forkB can now act on the note, exactly once
         const next = createNote(srcWallet.address, noteTypeOf('Fill'), payload(['order-3 filled', 7]));
-        await (await forkB.execute(encodeInputs([order]), encodeOutputs([next]))).wait();
+        await (await forkB.execute(encodeInputs([order]), encodeOutputs([next]), '0x')).wait();
         expect(await forkB.transactions(transactionId(domainB, [order], [next]))).to.be.true;
-        await expectRevert(forkB.callStatic.execute(encodeInputs([order]), encodeOutputs([next])), 'Input note is not active on this ledger');
-        await expectRevert(forkC.callStatic.execute(encodeInputs([order]), encodeOutputs([next])), 'Input note is not active on this ledger');
+        await expectRevert(forkB.callStatic.execute(encodeInputs([order]), encodeOutputs([next]), '0x'), 'Input note is not active on this ledger');
+        await expectRevert(forkC.callStatic.execute(encodeInputs([order]), encodeOutputs([next]), '0x'), 'Input note is not active on this ledger');
     });
 
     it('moves a note back and forth, and rejects replays of old reassignment proofs', async () => {
@@ -202,7 +202,7 @@ describe('Note ledger: commitments, nullifiers and single-home notes', async () 
         await expectRevert(forkB.callStatic.importNote(commitment, srcChainId, ledgerA.address, 1, hop1Block, hop1Proof.rlpAccount, hop1Proof.accountProof, hop1Proof.storageProof), 'Reassignment was already imported');
 
         // back home, the note is usable on A again
-        await (await ledgerA.execute(encodeInputs([order]), '0x')).wait();
+        await (await ledgerA.execute(encodeInputs([order]), '0x', '0x')).wait();
         expect(await ledgerA.noteStatus(commitment)).to.equal(CONSUMED);
     });
 

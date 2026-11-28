@@ -64,7 +64,7 @@ The CLI signs attestations with the target account (`--target-account-encrypted-
 
 A forked proxy is a read-only mirror of its source contract. To change state on more than one chain without the same change being applied twice, state is held as **notes** in a [NoteLedger](./contracts/NoteLedger.sol) on each chain. The off-chain helpers are in [src/notes/note-ledger.ts](./src/notes/note-ledger.ts).
 
-- **A note is any piece of contract state, not a balance.** It has an owner (who may act on it), a note type, the hash of an arbitrary payload kept off-chain, and a random salt. The ledger stores only the note's commitment: `keccak256(NOTE_TYPEHASH, origin, owner, noteType, dataHash, salt)`, where `origin` identifies the ledger (chain ID + address) that created it.
+- **A note is any piece of contract state, not a balance.** It has an owner (who may act on it), a note type, the hash of an arbitrary payload kept off-chain, and a random salt. The ledger stores only the note's commitment, `keccak256(NOTE_TYPEHASH, origin, innerHash)`, where `origin` identifies the ledger (chain ID + address) that created it. See [Privacy keys](#privacy-keys) for how the commitment hides the note's contents.
 - **A transaction consumes one or more notes and creates new ones** (`execute`). Each consumed note publishes a nullifier, and the transaction ID is derived from the nullifiers, so neither a note nor a transaction can be used twice. Notes that consume nothing can only be created by issuers (`issue`), with an issuance ID so the same issuance can't be applied twice.
 - **Every note has exactly one home ledger at a time,** and only the home can consume it. To move a note, its owner calls `reassign` on the home ledger. The record names the target ledger and a hop counter that increases with each move. So when a source is forked several times, only one fork can receive a given note, and only once.
   - **Same chain:** the target ledger receives the note in the same transaction. It checks that the caller is a ledger it trusts and reads the reassignment record back from it. If the target refuses, the whole move is rolled back. Any number of forks can share a chain.
@@ -82,7 +82,34 @@ The forks report back to the source ledger, so the source chain knows what happe
 
 For a fork on the registry's own chain, the registry reads the fork's state directly, so no block needs to be relayed and no proof built. Anyone can submit a report, since the storage proof (or the direct read) is what makes it valid. That also means the registry is only as complete as the reports someone submits. [`syncLedger`](./src/notes/note-ledger.ts) relays the fork's latest block and reports everything the registry doesn't know yet. It's safe to run repeatedly, so it can run as a periodic job for each fork.
 
-Two things this doesn't do yet: note contents are visible to the ledger when a note is created, consumed or moved, and a nullifier can be linked to its commitment. Hiding them, with zero-knowledge proofs and viewing keys, is a later step. Only `noteCommitment` and `nullifierOf` need to change for it.
+### Privacy keys
+
+Notes live on public chains, so their contents are never put on-chain in readable form. Only parties holding a **viewing key** can read them. The off-chain side is in [src/notes/viewing-keys.ts](./src/notes/viewing-keys.ts).
+
+**What the chain sees.** A commitment is built in three layers, and each operation reveals only the layer it needs:
+
+```
+secretHash = keccak256(NOTE_SECRET_TYPEHASH, noteType, dataHash, salt)
+innerHash  = keccak256(owner, secretHash)
+commitment = keccak256(NOTE_TYPEHASH, origin, innerHash)
+```
+
+- **Creating a note** passes only its `innerHash`, which reveals nothing about the note. The ledger adds the origin itself.
+- **Spending a note** passes `(origin, owner, secretHash)`. That reveals the owner, who is the transaction's sender anyway, and which commitment is consumed. It never reveals the note's type, payload or salt.
+
+**Who can read it.**
+
+- Every party that may read notes registers a viewing key on the ledger with `registerViewingKey`. A viewing key is a secp256k1 key pair, separate from the account key; `deriveViewingKey` can derive one from an account signature.
+- The ledger owner registers **auditors** with `setAuditor`. Auditors receive a copy of every note created on that ledger.
+- `execute` and `issue` take the encrypted contents of their new notes, including the payload itself, and publish them in an `EncryptedNotes` event. `sealNotes` encrypts each note for its owner and all auditors (`viewersOf` looks up their keys).
+  - Each note is encrypted once with a random content key (AES-256-GCM). That key is wrapped separately for each viewer, using ECDH with an ephemeral key and HKDF-SHA256.
+  - An envelope doesn't reveal who can read it: viewers find their copy by trying to decrypt it.
+- `scanLedger` reads a ledger with a viewing key. It returns every note the key can open, and every transaction with the notes it consumed and created.
+- When a note moves to another ledger, or should be disclosed to someone new, anyone holding its opening can publish another encrypted copy with `shareNote`. That's how the auditors of the ledger a note moved to get to read it.
+
+**Checking.** The ledger can't verify ciphertexts. Instead, a viewer accepts decrypted contents only if they hash to the note's on-chain commitment, so forged, swapped or tampered envelopes are ignored.
+
+**Still public without zero-knowledge proofs:** which commitment a transaction consumes (a nullifier can be linked to its commitment), who sends each transaction, and when. Nothing forces a sender to encrypt a note for the auditors either: the ledger can't check that an envelope is correct or complete. Closing these gaps needs zero-knowledge proofs of membership, nullifier derivation and correct encryption.
 
 The local test chains use different chain IDs (`0x11` and `0x12`, see [chains/disco-spec-2.json](./chains/disco-spec-2.json)), because ledgers and relays identify chains by their chain ID.
 

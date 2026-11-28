@@ -14,9 +14,22 @@ import './RLPWriter.sol';
  * A note is any piece of contract state, not just a balance: an owner who may act on it, a note type, the hash
  * of an arbitrary payload that is kept off-chain, and a random salt. On-chain only its commitment is stored:
  *
- *     commitment = keccak256(NOTE_TYPEHASH, origin, owner, noteType, dataHash, salt)
+ *     secretHash = keccak256(NOTE_SECRET_TYPEHASH, noteType, dataHash, salt)
+ *     innerHash  = keccak256(owner, secretHash)
+ *     commitment = keccak256(NOTE_TYPEHASH, origin, innerHash)
  *
- * where origin is the domain (chain id + ledger address) that created it. A transaction consumes one or more
+ * where origin is the domain (chain id + ledger address) that created it. Each layer reveals only what the ledger
+ * needs: a new note is passed as its innerHash, which hides its owner, type and payload (the ledger adds the
+ * origin itself); a consumed note is passed as (origin, owner, secretHash), which reveals its owner, who is the
+ * transaction's sender anyway, but not its type or payload.
+ *
+ * Privacy keys: the full contents of new notes (including the payload) are published encrypted, in the
+ * EncryptedNotes event of the transaction that creates them, for the owner's viewing key and the ledger's
+ * auditors (registerViewingKey, setAuditor). Holders of a note's opening can share it with further viewers
+ * with shareNote(). The ledger can't check ciphertexts; viewers check every decrypted note against its commitment.
+ * See src/notes/viewing-keys.ts.
+ *
+ * A transaction consumes one or more
  * active notes and creates new ones. Consuming a note publishes its nullifier, and the transaction id is derived
  * from the nullifiers, so neither a note nor a transaction can be used twice.
  *
@@ -37,9 +50,9 @@ import './RLPWriter.sol';
  * notes reported as spent elsewhere, and records a nullifier reported by two ledgers as a conflict. Reports are
  * permissionless; they are as complete as whoever submits them (see syncLedger in src/notes/note-ledger.ts).
  *
- * Note contents are revealed to the ledger when a note is created, consumed or moved, and the nullifier is linkable
- * to its commitment. Hiding them (zero-knowledge proofs of membership and nullifier derivation, viewing keys for
- * the payload) is a later step: only noteCommitment() and nullifierOf() need to change for it.
+ * Still public: which note a transaction consumes (a nullifier is linkable to its commitment) and who sends each
+ * transaction. Hiding those needs zero-knowledge proofs of membership and nullifier derivation, which would
+ * replace inputCommitment() and nullifierOf().
  */
 contract NoteLedger {
 
@@ -80,13 +93,21 @@ contract NoteLedger {
     // domain of this ledger
     bytes32 public domainId;
 
-    bytes32 public constant NOTE_TYPEHASH = keccak256("Note(bytes32 origin,address owner,bytes32 noteType,bytes32 dataHash,bytes32 salt)");
+    // --- privacy keys ---
+    // account => compressed secp256k1 public key (33 bytes) that note contents are encrypted to
+    mapping(address => bytes) public viewingKeys;
+    // accounts that receive an encrypted copy of every note created on this ledger
+    address[] public auditors;
+    mapping(address => bool) public isAuditor;
+
+    bytes32 public constant NOTE_TYPEHASH = keccak256("Note(bytes32 origin,bytes32 innerHash)");
+    bytes32 public constant NOTE_SECRET_TYPEHASH = keccak256("NoteSecret(bytes32 noteType,bytes32 dataHash,bytes32 salt)");
     bytes32 public constant NULLIFIER_TAG = keccak256("NoteLedger.nullifier");
     bytes32 public constant TRANSACTION_TAG = keccak256("NoteLedger.transaction");
 
-    // byte sizes of packed note openings
-    uint256 constant INPUT_SIZE = 160;  // origin, owner, noteType, dataHash, salt
-    uint256 constant OUTPUT_SIZE = 128; // owner, noteType, dataHash, salt (origin is always this ledger)
+    // byte sizes of packed notes
+    uint256 constant INPUT_SIZE = 96;  // consumed note: origin, owner, secretHash
+    uint256 constant OUTPUT_SIZE = 32; // created note: innerHash (origin is always this ledger)
 
     event NoteCreated(bytes32 indexed commitment, bytes32 indexed txId);
     event NoteConsumed(bytes32 indexed commitment, bytes32 indexed nullifier, bytes32 indexed txId);
@@ -100,6 +121,12 @@ contract NoteLedger {
     event IssuerSet(address issuer, bool allowed);
     event RelaySet(uint256 chainId, address relay);
     event TrustedLedgerSet(bytes32 domain, uint256 chainId, address ledger, bool trusted);
+    // encrypted contents of a transaction's output notes, see src/notes/viewing-keys.ts for the format
+    event EncryptedNotes(bytes32 indexed txId, bytes data);
+    // encrypted contents of an existing note, shared with further viewers
+    event NoteShared(bytes32 indexed commitment, address indexed sharer, bytes data);
+    event ViewingKeyRegistered(address indexed account, bytes publicKey);
+    event AuditorSet(address auditor, bool allowed);
 
     modifier onlyOwner() {
         require(msg.sender == owner, 'Caller is not the owner');
@@ -141,14 +168,70 @@ contract NoteLedger {
         emit TrustedLedgerSet(domain, _chainId, _ledger, _trusted);
     }
 
+    // --- privacy keys ---
+
+    /**
+    * @dev registers the caller's viewing key, a compressed secp256k1 public key. Notes owned by the caller are
+    * encrypted to it. Use a key separate from the account key (see src/notes/viewing-keys.ts).
+    */
+    function registerViewingKey(bytes memory _publicKey) public {
+        require(_publicKey.length == 33 && (_publicKey[0] == 0x02 || _publicKey[0] == 0x03), 'Invalid viewing key');
+        viewingKeys[msg.sender] = _publicKey;
+        emit ViewingKeyRegistered(msg.sender, _publicKey);
+    }
+
+    /**
+    * @dev auditors get an encrypted copy of every note created on this ledger. They need a registered viewing key.
+    */
+    function setAuditor(address _auditor, bool _allowed) public onlyOwner {
+        if (_allowed && !isAuditor[_auditor]) {
+            auditors.push(_auditor);
+        } else if (!_allowed && isAuditor[_auditor]) {
+            for (uint256 i = 0; i < auditors.length; i++) {
+                if (auditors[i] == _auditor) {
+                    auditors[i] = auditors[auditors.length - 1];
+                    auditors.pop();
+                    break;
+                }
+            }
+        }
+        isAuditor[_auditor] = _allowed;
+        emit AuditorSet(_auditor, _allowed);
+    }
+
+    function getAuditors() public view returns (address[] memory) {
+        return auditors;
+    }
+
+    /**
+    * @dev publishes the encrypted contents of an existing note for further viewers, e.g. the auditors of the ledger
+    * a note moved to. Anyone can publish; viewers only accept contents that match the commitment.
+    */
+    function shareNote(bytes32 _commitment, bytes memory _data) public {
+        require(noteStatus[_commitment] != NoteStatus.Unknown, 'Unknown note');
+        emit NoteShared(_commitment, msg.sender, _data);
+    }
+
     // --- pure helpers, mirrored off-chain ---
 
     function domainOf(uint256 _chainId, address _ledger) public pure returns (bytes32) {
         return keccak256(abi.encode(_chainId, _ledger));
     }
 
+    function noteSecretHash(bytes32 _noteType, bytes32 _dataHash, bytes32 _salt) public pure returns (bytes32) {
+        return keccak256(abi.encode(NOTE_SECRET_TYPEHASH, _noteType, _dataHash, _salt));
+    }
+
+    function noteInnerHash(address _owner, bytes32 _secretHash) public pure returns (bytes32) {
+        return keccak256(abi.encode(_owner, _secretHash));
+    }
+
+    function commitmentOf(bytes32 _origin, bytes32 _innerHash) public pure returns (bytes32) {
+        return keccak256(abi.encode(NOTE_TYPEHASH, _origin, _innerHash));
+    }
+
     function noteCommitment(bytes32 _origin, address _owner, bytes32 _noteType, bytes32 _dataHash, bytes32 _salt) public pure returns (bytes32) {
-        return keccak256(abi.encode(NOTE_TYPEHASH, _origin, _owner, _noteType, _dataHash, _salt));
+        return commitmentOf(_origin, noteInnerHash(_owner, noteSecretHash(_noteType, _dataHash, _salt)));
     }
 
     function nullifierOf(bytes32 _commitment) public pure returns (bytes32) {
@@ -175,17 +258,18 @@ contract NoteLedger {
 
     /**
     * @dev creates notes without consuming any, e.g. the initial state of a contract. Restricted to issuers.
-    * @param _outputs packed openings of the new notes, OUTPUT_SIZE bytes each: owner, noteType, dataHash, salt
+    * @param _outputs the new notes' inner hashes, OUTPUT_SIZE bytes each
     * @param _issuanceId unique id chosen by the issuer, so the same issuance can't be applied twice
+    * @param _encryptedNotes encrypted contents of the new notes for their viewers (may be empty)
     * @return txId the id of the issuance
     */
-    function issue(bytes memory _outputs, bytes32 _issuanceId) public returns (bytes32 txId) {
+    function issue(bytes memory _outputs, bytes32 _issuanceId, bytes memory _encryptedNotes) public returns (bytes32 txId) {
         require(isIssuer[msg.sender], 'Caller is not an issuer');
         bytes32[] memory noNullifiers = new bytes32[](0);
         bytes32[] memory outputs = commitmentsOf(_outputs);
         // the issuance id takes the place of the nullifiers in the transaction id
         txId = issuanceTransactionId(domainId, _issuanceId, outputs);
-        recordTransaction(txId, _issuanceId, noNullifiers, outputs);
+        recordTransaction(txId, _issuanceId, noNullifiers, outputs, _encryptedNotes);
     }
 
     function issuanceTransactionId(bytes32 _domain, bytes32 _issuanceId, bytes32[] memory _outputs) public pure returns (bytes32) {
@@ -200,11 +284,12 @@ contract NoteLedger {
     * @dev applies a state transition: consumes the input notes and creates the output notes.
     * The caller must own every input note. The transaction id is derived from the input nullifiers, so the same
     * transaction can't be executed twice, on this ledger or any other.
-    * @param _inputs packed openings of the consumed notes, INPUT_SIZE bytes each: origin, owner, noteType, dataHash, salt
-    * @param _outputs packed openings of the created notes, OUTPUT_SIZE bytes each: owner, noteType, dataHash, salt
+    * @param _inputs the consumed notes, INPUT_SIZE bytes each: origin, owner, secretHash
+    * @param _outputs the created notes' inner hashes, OUTPUT_SIZE bytes each
+    * @param _encryptedNotes encrypted contents of the created notes for their viewers (may be empty)
     * @return txId the id of the transaction
     */
-    function execute(bytes memory _inputs, bytes memory _outputs) public returns (bytes32 txId) {
+    function execute(bytes memory _inputs, bytes memory _outputs, bytes memory _encryptedNotes) public returns (bytes32 txId) {
         require(_inputs.length > 0 && _inputs.length % INPUT_SIZE == 0, 'Invalid inputs');
         uint256 inputCount = _inputs.length / INPUT_SIZE;
         bytes32[] memory consumed = new bytes32[](inputCount);
@@ -228,10 +313,11 @@ contract NoteLedger {
         for (uint256 i = 0; i < inputCount; i++) {
             emit NoteConsumed(consumed[i], nullifierList[i], txId);
         }
-        recordTransaction(txId, bytes32(0), nullifierList, outputs);
+        recordTransaction(txId, bytes32(0), nullifierList, outputs, _encryptedNotes);
     }
 
-    function recordTransaction(bytes32 _txId, bytes32 _issuanceId, bytes32[] memory _nullifiers, bytes32[] memory _outputs) internal {
+    function recordTransaction(bytes32 _txId, bytes32 _issuanceId, bytes32[] memory _nullifiers, bytes32[] memory _outputs,
+        bytes memory _encryptedNotes) internal {
         require(!transactions[_txId], 'Transaction was already executed');
         transactions[_txId] = true;
         for (uint256 i = 0; i < _outputs.length; i++) {
@@ -241,6 +327,7 @@ contract NoteLedger {
             emit NoteCreated(_outputs[i], _txId);
         }
         emit TransactionExecuted(_txId, _issuanceId, _nullifiers, _outputs);
+        if (_encryptedNotes.length > 0) emit EncryptedNotes(_txId, _encryptedNotes);
     }
 
     /**
@@ -465,22 +552,26 @@ contract NoteLedger {
         return MerklePatriciaProof.verify(RLPWriter.encodeUint(_value), path, _storageProof, _storageRoot);
     }
 
-    // --- packed openings ---
+    // --- packed notes ---
 
+    /**
+    * @dev commitment and owner of the `_index`-th consumed note (origin, owner, secretHash)
+    */
     function inputCommitment(bytes memory _inputs, uint256 _index) internal pure returns (bytes32 commitment, address noteOwner) {
         uint256 offset = _index * INPUT_SIZE;
         bytes32 origin = wordAt(_inputs, offset);
         noteOwner = address(uint160(uint256(wordAt(_inputs, offset + 32))));
-        commitment = noteCommitment(origin, noteOwner, wordAt(_inputs, offset + 64), wordAt(_inputs, offset + 96), wordAt(_inputs, offset + 128));
+        commitment = commitmentOf(origin, noteInnerHash(noteOwner, wordAt(_inputs, offset + 64)));
     }
 
+    /**
+    * @dev commitments of the created notes; the origin is always this ledger, so two ledgers can't create the same note
+    */
     function commitmentsOf(bytes memory _outputs) internal view returns (bytes32[] memory outputs) {
         require(_outputs.length % OUTPUT_SIZE == 0, 'Invalid outputs');
         outputs = new bytes32[](_outputs.length / OUTPUT_SIZE);
         for (uint256 i = 0; i < outputs.length; i++) {
-            uint256 offset = i * OUTPUT_SIZE;
-            address noteOwner = address(uint160(uint256(wordAt(_outputs, offset))));
-            outputs[i] = noteCommitment(domainId, noteOwner, wordAt(_outputs, offset + 32), wordAt(_outputs, offset + 64), wordAt(_outputs, offset + 96));
+            outputs[i] = commitmentOf(domainId, wordAt(_outputs, i * OUTPUT_SIZE));
         }
     }
 

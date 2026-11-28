@@ -15,20 +15,24 @@ const {
     keccak256, defaultAbiCoder, hexZeroPad, hexConcat, RLP,
 } = ethers.utils;
 
-export const NOTE_TYPEHASH = keccak256(ethers.utils.toUtf8Bytes('Note(bytes32 origin,address owner,bytes32 noteType,bytes32 dataHash,bytes32 salt)'));
+export const NOTE_TYPEHASH = keccak256(ethers.utils.toUtf8Bytes('Note(bytes32 origin,bytes32 innerHash)'));
+export const NOTE_SECRET_TYPEHASH = keccak256(ethers.utils.toUtf8Bytes('NoteSecret(bytes32 noteType,bytes32 dataHash,bytes32 salt)'));
 export const NULLIFIER_TAG = keccak256(ethers.utils.toUtf8Bytes('NoteLedger.nullifier'));
 export const TRANSACTION_TAG = keccak256(ethers.utils.toUtf8Bytes('NoteLedger.transaction'));
 export const REASSIGNMENTS_SLOT = 0;
 export const TRANSACTIONS_SLOT = 1;
 
 /**
- * A piece of contract state. The payload itself stays off-chain, the ledger only sees its hash.
+ * A piece of contract state. The ledger only ever sees hashes of it; the payload itself reaches viewers only
+ * encrypted (see viewing-keys.ts), which is why it's kept with the note.
  */
 export type Note = {
     owner: string;
     noteType: string;
     dataHash: string;
     salt: string;
+    // the payload whose hash is dataHash, if known
+    payload?: string;
 };
 
 /**
@@ -57,7 +61,7 @@ export function randomSalt(): string {
 
 export function createNote(owner: string, noteType: string, payload: BytesLike): Note {
     return {
-        owner, noteType, dataHash: dataHashOf(payload), salt: randomSalt(),
+        owner, noteType, dataHash: dataHashOf(payload), salt: randomSalt(), payload: ethers.utils.hexlify(payload),
     };
 }
 
@@ -65,11 +69,26 @@ export function withOrigin(note: Note, origin: string): NoteOpening {
     return { ...note, origin };
 }
 
+/**
+ * hash of a note's type, payload hash and salt: never revealed by the ledger
+ */
+export function noteSecretHash(note: Note): string {
+    return keccak256(defaultAbiCoder.encode(['bytes32', 'bytes32', 'bytes32', 'bytes32'], [NOTE_SECRET_TYPEHASH, note.noteType, note.dataHash, note.salt]));
+}
+
+/**
+ * hash of a note's owner and secret hash: what a transaction reveals about the notes it creates
+ */
+export function noteInnerHash(note: Note): string {
+    return keccak256(defaultAbiCoder.encode(['address', 'bytes32'], [note.owner, noteSecretHash(note)]));
+}
+
+export function commitmentOf(origin: string, innerHash: string): string {
+    return keccak256(defaultAbiCoder.encode(['bytes32', 'bytes32', 'bytes32'], [NOTE_TYPEHASH, origin, innerHash]));
+}
+
 export function noteCommitment(note: NoteOpening): string {
-    return keccak256(defaultAbiCoder.encode(
-        ['bytes32', 'bytes32', 'address', 'bytes32', 'bytes32', 'bytes32'],
-        [NOTE_TYPEHASH, note.origin, note.owner, note.noteType, note.dataHash, note.salt],
-    ));
+    return commitmentOf(note.origin, noteInnerHash(note));
 }
 
 export function nullifierOf(commitment: string): string {
@@ -94,18 +113,19 @@ export function issuanceId(domain: string, issuance: string, outputs: Note[]): s
 }
 
 /**
- * packs openings of consumed notes for NoteLedger.execute / reassign (160 bytes each)
+ * packs consumed notes for NoteLedger.execute / reassign (96 bytes each: origin, owner, secret hash).
+ * Reveals the owner, who sends the transaction anyway, but not the note's type or payload.
  */
 export function encodeInputs(notes: NoteOpening[]): string {
-    return hexConcat(notes.map((n) => hexConcat([n.origin, hexZeroPad(n.owner, 32), n.noteType, n.dataHash, n.salt])));
+    return hexConcat(notes.map((n) => hexConcat([n.origin, hexZeroPad(n.owner, 32), noteSecretHash(n)])));
 }
 
 /**
- * packs openings of created notes for NoteLedger.execute / issue (128 bytes each)
+ * packs created notes for NoteLedger.execute / issue (32 bytes each: the inner hash). Reveals nothing about them.
  */
 export function encodeOutputs(notes: Note[]): string {
     if (notes.length === 0) return '0x';
-    return hexConcat(notes.map((n) => hexConcat([hexZeroPad(n.owner, 32), n.noteType, n.dataHash, n.salt])));
+    return hexConcat(notes.map((n) => noteInnerHash(n)));
 }
 
 /**

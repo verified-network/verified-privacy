@@ -45,7 +45,7 @@ describe('Note ledgers on the same chain', async () => {
 
     async function issue(notes: Note[]): Promise<NoteOpening[]> {
         issuanceCounter += 1;
-        await (await registry.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32))).wait();
+        await (await registry.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32), '0x')).wait();
         const origin = await registry.domainId();
         return notes.map((n) => withOrigin(n, origin));
     }
@@ -101,12 +101,12 @@ describe('Note ledgers on the same chain', async () => {
         expect(await registry.noteLocation(commitment)).to.equal(domainP1);
 
         // only P1 can act on it, exactly once
-        await expectRevert(registry.callStatic.execute(encodeInputs([order]), '0x'), 'Input note is not active on this ledger');
-        await expectRevert(p2.callStatic.execute(encodeInputs([order]), '0x'), 'Input note is not active on this ledger');
+        await expectRevert(registry.callStatic.execute(encodeInputs([order]), '0x', '0x'), 'Input note is not active on this ledger');
+        await expectRevert(p2.callStatic.execute(encodeInputs([order]), '0x', '0x'), 'Input note is not active on this ledger');
         const fill = createNote(srcWallet.address, noteTypeOf('Fill'), payload('order-1 filled'));
-        await (await p1.execute(encodeInputs([order]), encodeOutputs([fill]))).wait();
+        await (await p1.execute(encodeInputs([order]), encodeOutputs([fill]), '0x')).wait();
         expect(await p1.noteStatus(commitment)).to.equal(CONSUMED);
-        await expectRevert(p1.callStatic.execute(encodeInputs([order]), encodeOutputs([fill])), 'Input note is not active on this ledger');
+        await expectRevert(p1.callStatic.execute(encodeInputs([order]), encodeOutputs([fill]), '0x'), 'Input note is not active on this ledger');
     });
 
     it('moves a note from fork to fork, and the registry follows without relaying any block', async () => {
@@ -119,7 +119,7 @@ describe('Note ledgers on the same chain', async () => {
         expect((await p2.noteHop(commitment)).toNumber()).to.equal(2);
 
         const fill = createNote(srcWallet.address, noteTypeOf('Fill'), payload('order-2 filled'));
-        await (await p2.execute(encodeInputs([order]), encodeOutputs([fill]))).wait();
+        await (await p2.execute(encodeInputs([order]), encodeOutputs([fill]), '0x')).wait();
 
         // no relay passed: the registry reads P1's and P2's state directly
         const fromP1 = await syncLedger(registry, undefined, srcProvider, p1, []);
@@ -179,7 +179,7 @@ describe('Note ledgers on the same chain', async () => {
         await importNote(forkB, relayOnTarget, srcProvider, p1, commitment, [targetWallet]);
         expect(await forkB.noteStatus(commitment)).to.equal(ACTIVE);
 
-        await (await forkB.execute(encodeInputs([order]), '0x')).wait();
+        await (await forkB.execute(encodeInputs([order]), '0x', '0x')).wait();
 
         // P1 is on the registry's chain (direct read), B is not (storage proof through the relay)
         await syncLedger(registry, undefined, srcProvider, p1, []);

@@ -39,7 +39,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
 
     async function issue(ledger: NoteLedger, notes: Note[]): Promise<NoteOpening[]> {
         issuanceCounter += 1;
-        await (await ledger.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32))).wait();
+        await (await ledger.issue(encodeOutputs(notes), ethers.utils.hexZeroPad(ethers.utils.hexValue(issuanceCounter), 32), '0x')).wait();
         const origin = await ledger.domainId();
         return notes.map((n) => withOrigin(n, origin));
     }
@@ -94,7 +94,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
     it('learns about a transaction executed on a fork: its nullifier, its id and where its outputs live', async () => {
         const order = await noteOnFork(forkB, 'order-1');
         const fill = createNote(srcWallet.address, noteTypeOf('Fill'), payload('order-1 filled'));
-        await (await forkB.execute(encodeInputs([order]), encodeOutputs([fill]))).wait();
+        await (await forkB.execute(encodeInputs([order]), encodeOutputs([fill]), '0x')).wait();
         const txId = transactionId(domainB, [order], [fill]);
         const nullifier = nullifierOf(noteCommitment(order));
         const fillCommitment = noteCommitment(withOrigin(fill, domainB));
@@ -138,7 +138,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
         expect(await registry.noteLocation(commitment)).to.equal(domainC);
         await importNote(forkC, relayOnTarget, srcProvider, registry, commitment, [targetWallet]);
 
-        await (await forkC.execute(encodeInputs([order]), '0x')).wait();
+        await (await forkC.execute(encodeInputs([order]), '0x', '0x')).wait();
         await syncFrom(forkC);
         expect(await registry.reportedNullifiers(nullifierOf(commitment))).to.equal(domainC);
     });
@@ -156,7 +156,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
         expect(result.reportedReassignments).to.equal(1);
         expect(await registry.noteLocation(commitment)).to.equal(domainC);
 
-        await (await forkC.execute(encodeInputs([order]), '0x')).wait();
+        await (await forkC.execute(encodeInputs([order]), '0x', '0x')).wait();
         await syncFrom(forkC);
         expect(await registry.reportedNullifiers(nullifierOf(commitment))).to.equal(domainC);
     });
@@ -164,7 +164,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
     it('rejects reports with altered contents, from untrusted ledgers, twice, or against unverified blocks', async () => {
         const order = await noteOnFork(forkB, 'order-3');
         const fill = createNote(srcWallet.address, noteTypeOf('Fill'), payload('order-3 filled'));
-        await (await forkB.execute(encodeInputs([order]), encodeOutputs([fill]))).wait();
+        await (await forkB.execute(encodeInputs([order]), encodeOutputs([fill]), '0x')).wait();
         const txId = transactionId(domainB, [order], [fill]);
         const nullifiers = [nullifierOf(noteCommitment(order))];
         const outputs = [noteCommitment(withOrigin(fill, domainB))];
@@ -216,7 +216,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
 
         it('detects a note spent on two forks', async () => {
             const order = await noteOnFork(forkB, 'order-4');
-            await (await forkB.execute(encodeInputs([order]), '0x')).wait();
+            await (await forkB.execute(encodeInputs([order]), '0x', '0x')).wait();
             await syncFrom(forkB);
             const nullifier = nullifierOf(noteCommitment(order));
             expect(await registry.reportedNullifiers(nullifier)).to.equal(domainB);
@@ -232,7 +232,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
 
         it('detects a remote spend of a note the registry consumed itself', async () => {
             const [order] = await issue(registry, [createNote(srcWallet.address, orderType, payload('order-5'))]);
-            await (await registry.execute(encodeInputs([order]), '0x')).wait();
+            await (await registry.execute(encodeInputs([order]), '0x', '0x')).wait();
             const nullifier = nullifierOf(noteCommitment(order));
 
             const receipt = await reportRogueSpend([nullifier]);
@@ -244,7 +244,7 @@ describe('Note registry: forks report their transactions to the source ledger', 
         it('refuses to spend a note that another ledger reported as spent', async () => {
             const [order] = await issue(registry, [createNote(srcWallet.address, orderType, payload('order-6'))]);
             await reportRogueSpend([nullifierOf(noteCommitment(order))]);
-            await expectRevert(registry.callStatic.execute(encodeInputs([order]), '0x'), 'Input note was consumed on another ledger');
+            await expectRevert(registry.callStatic.execute(encodeInputs([order]), '0x', '0x'), 'Input note was consumed on another ledger');
         });
     });
 });

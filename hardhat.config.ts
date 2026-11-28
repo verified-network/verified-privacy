@@ -53,7 +53,15 @@ export default {
         version: "0.7.0",
         settings: { }
       }
-    ]
+    ],
+    overrides: {
+      // NoteLedger exceeds the 24 KB contract size limit without the optimizer. Only this contract is optimized,
+      // so the gas measurements of the evaluation (proxy and relay) stay comparable.
+      "contracts/NoteLedger.sol": {
+        version: "0.6.2",
+        settings: { optimizer: { enabled: true, runs: 200 } }
+      }
+    }
   },
   mocha: {
       timeout: 36000000
