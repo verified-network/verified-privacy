@@ -3,7 +3,7 @@ import { expect } from 'chai';
 import { JsonRpcProvider } from '@ethersproject/providers';
 import { SignerWithAddress } from '@nomiclabs/hardhat-ethers/signers';
 import { CSVDataTemplateBasicMTEdge, CSVManager } from './eval-utils';
-import { TestChainProxy, TestCLI } from '../test/test-utils';
+import { TestChainProxy, TestCLI, getTestAttester } from '../test/test-utils';
 import {
     RelayContract__factory, MappingContract, MappingContract__factory, RelayContract,
 } from '../src-gen/types';
@@ -50,8 +50,8 @@ describe('get-mt-for-map-sizes-1-1000', async () => {
         srcContract = await factory.deploy();
         logicContract = await factory.deploy();
         // deploy the relay contract
-        const Relayer = new RelayContract__factory(targetDeployer);
-        relayContract = await Relayer.deploy();
+        const Relayer = new RelayContract__factory(getTestAttester(targetProvider));
+        relayContract = await Relayer.deploy((await srcProvider.getNetwork()).chainId);
         if (!chainConfigs) {
             logger.error(`No config available under ${TestCLI.defaultTestConfigFile}`);
             process.exit(-1);

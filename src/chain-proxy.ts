@@ -70,12 +70,74 @@ export function encodeBlockHeader(blockHeader: BlockHeader): Buffer {
         cleanBlockHeader.push(blockHeader.mixHash);
         cleanBlockHeader.push(blockHeader.nonce);
     } // else chain is PoA
+    const quantity = (value: string) => (ethers.BigNumber.from(value).eq(0) ? '0x' : ethers.BigNumber.from(value).toHexString());
+    // fields added by later forks are appended in fork order, each is present only if the fork is active
     if (blockHeader.baseFeePerGas) {
         // if EIP 1559 is activated
-        const baseFeePerGas = ethers.BigNumber.from(blockHeader.baseFeePerGas).eq(0) ? '0x' : ethers.BigNumber.from(blockHeader.baseFeePerGas).toHexString();
-        cleanBlockHeader.push(baseFeePerGas);
+        cleanBlockHeader.push(quantity(blockHeader.baseFeePerGas));
     }
+    if (blockHeader.withdrawalsRoot) cleanBlockHeader.push(blockHeader.withdrawalsRoot);
+    if (blockHeader.blobGasUsed !== undefined && blockHeader.excessBlobGas !== undefined) {
+        cleanBlockHeader.push(quantity(blockHeader.blobGasUsed));
+        cleanBlockHeader.push(quantity(blockHeader.excessBlobGas));
+    }
+    if (blockHeader.parentBeaconBlockRoot) cleanBlockHeader.push(blockHeader.parentBeaconBlockRoot);
+    if (blockHeader.requestsHash) cleanBlockHeader.push(blockHeader.requestsHash);
     return Buffer.from(rlp.encode(cleanBlockHeader));
+}
+
+const ATTESTATION_TYPEHASH = ethers.utils.keccak256(ethers.utils.toUtf8Bytes('SrcBlockAttestation(address relay,uint256 targetChainId,uint256 srcChainId,uint256 blockNumber,bytes32 blockHash)'));
+
+/**
+ * Relays a src chain block header to the relay contract, signed by the given attesters.
+ * Every attester checks the header against its own view of the src chain before signing:
+ * the header is fetched from `srcProvider` and must hash to the block hash reported there.
+ * Does nothing if the block is already verified by the relay.
+ * @returns the relayed block header
+ */
+export async function relaySrcBlock(relayContract: RelayContract, srcProvider: JsonRpcProvider, block: string | number, attesters: ethers.Signer[]): Promise<BlockHeader> {
+    const blockTag = typeof block === 'number' ? ethers.utils.hexValue(block) : block;
+    const header: BlockHeader = await srcProvider.send('eth_getBlockByNumber', [blockTag, false]);
+    if (!header || !header.hash) throw new Error(`Src chain block ${block} not found`);
+
+    const encodedHeader = encodeBlockHeader(header);
+    if (ethers.utils.keccak256(encodedHeader) !== header.hash) {
+        throw new Error(`Encoded header of src block ${header.number} doesn't match its hash ${header.hash}, the header format is not supported`);
+    }
+
+    const blockNumber = ethers.BigNumber.from(header.number);
+    const knownHash = await relayContract.getBlockHash(blockNumber);
+    if (knownHash === header.hash) return header;
+    if (knownHash !== ethers.constants.HashZero) {
+        throw new Error(`Relay already holds a different hash ${knownHash} for src block ${blockNumber.toString()}`);
+    }
+
+    // the attestation must name the src chain this relay is meant to track
+    const [srcChainId, relaySrcChainId, targetNetwork] = await Promise.all([
+        srcProvider.getNetwork().then((n) => n.chainId),
+        relayContract.srcChainId(),
+        relayContract.provider.getNetwork(),
+    ]);
+    if (!relaySrcChainId.eq(srcChainId)) {
+        throw new Error(`Relay tracks src chain ${relaySrcChainId.toString()}, but the src provider is on chain ${srcChainId}`);
+    }
+    const attestation = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(
+        ['bytes32', 'address', 'uint256', 'uint256', 'uint256', 'bytes32'],
+        [ATTESTATION_TYPEHASH, relayContract.address, targetNetwork.chainId, srcChainId, blockNumber, header.hash],
+    ));
+
+    // the relay expects the signatures ordered by ascending signer address
+    const signed = await Promise.all(attesters.map(async (attester) => {
+        const signature = ethers.utils.splitSignature(await attester.signMessage(ethers.utils.arrayify(attestation)));
+        const signer = ethers.utils.verifyMessage(ethers.utils.arrayify(attestation), signature);
+        return { signer: ethers.BigNumber.from(signer), signature: ethers.utils.joinSignature(signature) };
+    }));
+    signed.sort((a, b) => (a.signer.lt(b.signer) ? -1 : 1));
+
+    const tx = await relayContract.submitBlockHeader(encodedHeader, ethers.utils.hexConcat(signed.map((s) => s.signature)));
+    await tx.wait();
+    logger.debug(`Relayed src block ${blockNumber.toString()} (${header.hash})`);
+    return header;
 }
 
 export class ChainProxy {
@@ -229,7 +291,9 @@ export class ChainProxy {
         if (!this.relayContract) {
             logger.info('No address for relayContract given, deploying new relay contract...');
             const relayFactory = new RelayContract__factory(this.deployer);
-            this.relayContract = await relayFactory.deploy();
+            const { chainId: srcChainId } = await this.srcProvider.getNetwork();
+            this.relayContract = await relayFactory.deploy(srcChainId);
+            await this.relayContract.deployed();
             this.relayContractAddress = this.relayContract.address;
             logger.info(`Relay contract address: ${this.relayContract.address}`);
         }
@@ -239,8 +303,13 @@ export class ChainProxy {
         // create a proof of the source contract's storage
         const initialValuesProof = new GetProof(await this.srcProvider.send('eth_getProof', [this.srcContractAddress, keys, srcBlockParity]));
 
-        // update relay
-        await this.relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        // relay the src block header, the relay takes the state root from the attested header
+        try {
+            await relaySrcBlock(this.relayContract, this.srcProvider, latestBlock.number, [this.deployer]);
+        } catch (e) {
+            logger.error('Could not relay the src chain block header:', e);
+            return false;
+        }
 
         // deploy logic contract
         let result = await this.cloneLogic();
@@ -426,7 +495,12 @@ export class ChainProxy {
         const changedKeysProof = new GetProof(await this.srcProvider.send('eth_getProof', [this.srcContractAddress, changedKeys, parityLatestSrcBlock]), this.srcProvider);
         const rlpProof = await changedKeysProof.optimizedProof(latestBlock.stateRoot, true, unchangedKeys);
 
-        await this.relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        try {
+            await relaySrcBlock(this.relayContract, this.srcProvider, latestBlock.number, [this.deployer]);
+        } catch (e) {
+            logger.error('Could not relay the src chain block header:', e);
+            return false;
+        }
 
         // update the proxy storage
         let txResponse: ContractTransaction;

@@ -92,6 +92,26 @@ library GetProofLib {
         }
     }
 
+    struct SrcBlockHeader {
+        bytes32 parentHash; // 0
+        bytes32 stateRoot;  // 3
+        uint number;        // 8
+    }
+
+    /**
+    * @dev parses the fields of an rlp encoded ethereum block header that the relay needs.
+    * Works for every header format (pre-London, London, Shanghai, Cancun, Prague) since all of them
+    * keep parentHash, stateRoot and number at indices 0, 3 and 8.
+    */
+    function parseSrcBlockHeader(bytes memory _blockHeader) internal pure returns (SrcBlockHeader memory header) {
+        RLPReader.RLPItem[] memory fields = _blockHeader.toRlpItem().toList();
+        require(fields.length >= 13, 'Invalid block header');
+        require(fields[0].len == 33 && fields[3].len == 33, 'Invalid block header');
+        header.parentHash = bytes32(fields[0].toUintStrict());
+        header.stateRoot = bytes32(fields[3].toUintStrict());
+        header.number = fields[8].toUint();
+    }
+
     function parseAccount(bytes memory rlpAccount) internal pure returns (Account memory account) {
         RLPReader.Iterator memory it =
         rlpAccount.toRlpItem().iterator();

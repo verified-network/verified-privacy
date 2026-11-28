@@ -37,6 +37,15 @@ export type BlockHeader = {
     sha3Uncles: string;
     stateRoot: string;
     timestamp: string;
+    hash?: string;
+    // Shanghai (EIP-4895)
+    withdrawalsRoot?: string;
+    // Cancun (EIP-4844, EIP-4788)
+    blobGasUsed?: string;
+    excessBlobGas?: string;
+    parentBeaconBlockRoot?: string;
+    // Prague (EIP-7685)
+    requestsHash?: string;
 };
 /**
  * Represents the result of a [`eth_getProof`](https://github.com/ethereum/EIPs/blob/master/EIPS/eip-1186.md) RPC request

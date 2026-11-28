@@ -4,7 +4,7 @@ import { JsonRpcProvider } from '@ethersproject/providers';
 import { SignerWithAddress } from '@nomiclabs/hardhat-ethers/signers';
 import { BigNumber, BigNumberish } from '@ethersproject/bignumber';
 import {
-    ChangeValueAtIndexResult, MigrationResult, TestChainProxy, TestCLI,
+    ChangeValueAtIndexResult, MigrationResult, TestChainProxy, TestCLI, getTestAttester,
 } from '../test/test-utils';
 import { CSVDataTemplateSingleValue, CSVManager, getExtensionsAmountLeadingToValue } from './eval-utils';
 import {
@@ -58,8 +58,8 @@ describe('update-one-value-with-map-sizes-1-1000', async () => {
         srcContract = await factory.deploy();
         logicContract = await factory.deploy();
         // deploy the relay contract
-        const Relayer = new RelayContract__factory(targetDeployer);
-        relayContract = await Relayer.deploy();
+        const Relayer = new RelayContract__factory(getTestAttester(targetProvider));
+        relayContract = await Relayer.deploy((await srcProvider.getNetwork()).chainId);
         if (!chainConfigs) {
             logger.error(`No config available under ${TestCLI.defaultTestConfigFile}`);
             process.exit(-1);

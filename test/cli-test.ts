@@ -10,7 +10,7 @@ import { SIGTERM } from 'constants';
 import { logger } from '../src/utils/logger';
 import { PROXY_INTERFACE } from '../src/config';
 import {
-    buildCLICommand, InitializationResult, TestChainProxy, TestCLI,
+    buildCLICommand, InitializationResult, TestChainProxy, TestCLI, getTestAttester,
 } from './test-utils';
 import {
     RelayContract__factory, MappingContract, MappingContract__factory, RelayContract,
@@ -60,8 +60,8 @@ describe('Test CLI', async () => {
         srcContract = await factory.deploy();
         logicContract = await factory.deploy();
         // deploy the relay contract
-        const Relayer = new RelayContract__factory(targetDeployer);
-        relayContract = await Relayer.deploy();
+        const Relayer = new RelayContract__factory(getTestAttester(targetProvider));
+        relayContract = await Relayer.deploy((await srcProvider.getNetwork()).chainId);
         logger.debug(`srcContract: ${srcContract.address}, relayContract: ${relayContract.address}`);
         if (!chainConfigs) {
             logger.error(`No config available under ${TestCLI.defaultTestConfigFile}`);

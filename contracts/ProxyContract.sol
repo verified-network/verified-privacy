@@ -591,6 +591,7 @@ contract ProxyContract {
         
         // get the current state root of the source chain
         bytes32 root = relay.getStateRoot(blockNumber);
+        require(root != bytes32(0), 'Src chain block is not verified by the relay');
         // validate that the proof was obtained for the source contract and the account's storage is part of the current state
         bytes memory path = GetProofLib.encodedAddress(SOURCE_ADDRESS);
 

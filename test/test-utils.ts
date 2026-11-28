@@ -14,7 +14,7 @@ import {
 } from '../src/utils/utils';
 import GetProof, { encodeAccount, formatProofNodes } from '../src/proofHandler/GetProof';
 import { Account, StorageProof } from '../src/proofHandler/Types';
-import { encodeBlockHeader } from '../src/chain-proxy';
+import { encodeBlockHeader, relaySrcBlock } from '../src/chain-proxy';
 import { TxContractInteractionOptions } from '../src/cli/smart-sync';
 import { CSVManager } from '../evaluation/eval-utils';
 
@@ -32,6 +32,17 @@ export namespace TestCLI {
     export const targetAccountPassword = 'dev';
     export const DEFAULT_PROVIDER = 'http://localhost:8545';
     export const MAX_VALUE = 1000000;
+    // dev key of the account in encryptedAccount.json (also used in hardhat.config.ts), funded on the test chains.
+    // Relays are deployed with it so it is their attester: node-managed accounts can't sign attestations
+    // through ethers, because openethereum's personal_sign needs a password.
+    export const attesterPrivateKey = '0x2f6b8e2dc397013c43281c30e01bd6b67625031b2607b48fd72cc8c9aba08a3a';
+}
+
+/**
+ * wallet of the test attester, which deploys relay contracts in the tests and signs their block attestations
+ */
+export function getTestAttester(provider: JsonRpcProvider): ethers.Wallet {
+    return new ethers.Wallet(TestCLI.attesterPrivateKey, provider);
 }
 
 export interface InitializationResult {
@@ -239,7 +250,7 @@ export class TestChainProxy {
             if (this.min_mpt_depth > storageProof.proof.length) this.min_mpt_depth = storageProof.proof.length;
         });
 
-        await this.relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(this.relayContract, this.srcProvider, latestBlock.number, [getTestAttester(this.targetProvider)]);
 
         const compiledProxy = await ProxyContractBuilder.compiledAbiAndBytecode(this.relayContract.address, this.logicContract.address, this.srcContract.address);
         if (compiledProxy.error) {
@@ -484,7 +495,7 @@ export class TestChainProxy {
         });
 
         const rlpProof = await changedKeysProof.optimizedProof(latestBlock.stateRoot);
-        await this.relayContract.addBlock(latestBlock.stateRoot, latestBlock.number);
+        await relaySrcBlock(this.relayContract, this.srcProvider, latestBlock.number, [getTestAttester(this.targetProvider)]);
 
         // update the proxy storage
         let txResponse;

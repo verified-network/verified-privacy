@@ -48,6 +48,18 @@ Every option can be given on the command line or in a JSON config file passed wi
 
 Commands that send transactions to the target chain (`fork`, `synchronize`, `continuous-synch`) need a signing account. Pass one with `--target-account-encrypted-json <file> --target-account-password <password>`, or set `targetAccountEncryptedJson` and `targetAccountPassword` in the config file. Without one, they exit with `No target account given for signing txs.` The dev account in `test/config/encryptedAccount.json` (password `dev`) is funded on the local chains.
 
+## Relay trust model
+
+The relay contract on the target chain holds the source chain state roots that every storage proof is checked against. It only accepts a source block header if enough **attesters** signed that block's hash:
+
+- The relay hashes the submitted header itself and reads the state root and block number out of it, so a submitter can't pass in a state root of their choosing.
+- Each attester signs `attestationHash(blockNumber, blockHash)`, which also covers the relay's address, the target chain ID and the source chain ID. A signature can't be reused for another relay or chain.
+- The deployer of a relay becomes its owner and its first attester, with a threshold of 1. The owner can `addAttester`, `removeAttester` and `setThreshold`. Before relying on a relay, add independent attesters and raise the threshold, so that no single party can relay a fake block. Each attester should check the block hash against its own source chain node before signing.
+- Once a block is verified, its ancestors can be added with `submitAncestorHeader` without new signatures. A parent header is authentic if it hashes to the `parentHash` in its verified child.
+- A verified block number can never be overwritten.
+
+The CLI signs attestations with the target account (`--target-account-encrypted-json`). A relay it deploys therefore has that account as its only attester.
+
 ## Usage 
 
 The option lists below are abbreviated. Run `smart-sync help <command>` for the full, current list. In the examples below, add `-c <config>` and the target-account options described in [Configuration](#configuration).
