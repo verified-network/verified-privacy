@@ -2,8 +2,6 @@
 
 ## Installation CLI
 
-> **Note:** `npm i smart-sync -g` installs the *upstream* smart-sync package from npm, not this repository. To use this fork, build and install it from source.
-
 Prerequisites: Node.js and [Docker](https://www.docker.com/) (needed for the local test chains).
 
 ```bash
