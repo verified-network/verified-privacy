@@ -23,3 +23,10 @@ node_modules
 görliTestAccount.json
 # evaluation output
 evaluation/csv-files/
+
+deployments.json
+*/deployments.json
+viewingkeys.json
+*/viewingkeys.json
+keystore.json
+*/keystore.json
