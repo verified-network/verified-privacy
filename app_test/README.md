@@ -9,7 +9,7 @@ Ensure your environment meets the following requirements before setting up the p
 - **Node.js**: v18.0.0 or higher (LTS recommended)
 - **npm**: v9.0.0 or higher
 
-## Quickstart & Execution Flow
+## Execution Flow
 
 Follow these steps in exact sequence to initialize the workspace, setup local EVM node, configure your environment variables, and run the test suite.
 
