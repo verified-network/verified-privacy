@@ -1,4 +1,4 @@
-# EVM Privacy Contract Test Suite
+# Verified Privacy App Tests
 
 Automated testing framework and local chain simulation for testing Verified Privacy contracts and Helper functions on EVM-compatible Blockchains.
 
